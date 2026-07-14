@@ -1,0 +1,426 @@
+// Spin & Snap — Prisma schema
+// PostgreSQL (Neon-compatible)
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+// ENUMS
+// ─────────────────────────────────────────────────────────────────────────
+
+enum ChallengeType {
+  CAPTION_THIS
+  EMOJI_ONLY
+  ONE_WORD
+  MEME_CAPTION
+  MOVIE_TITLE
+  FAKE_NEWS_HEADLINE
+  ROAST_THIS
+  MOTIVATIONAL
+  ROMANTIC
+  ANIMAL_VOICE
+  AI_STORY_STARTER
+  WEIRD_AD
+}
+
+enum RoomVisibility {
+  PUBLIC
+  PRIVATE
+}
+
+enum RoomStatus {
+  LOBBY
+  IN_PROGRESS
+  VOTING
+  FINISHED
+}
+
+enum RoomCapacity {
+  TWO
+  FOUR
+  EIGHT
+  TEN
+}
+
+enum FriendStatus {
+  PENDING
+  ACCEPTED
+  DECLINED
+  BLOCKED
+}
+
+enum NotificationType {
+  FRIEND_REQUEST
+  FRIEND_ACCEPTED
+  CHALLENGE_INVITE
+  CAPTION_LIKED
+  CAPTION_COMMENTED
+  ROUND_WON
+  DAILY_CHALLENGE_READY
+  ACHIEVEMENT_UNLOCKED
+  MYSTERY_BOX
+  SYSTEM
+}
+
+enum ReportTargetType {
+  CAPTION
+  USER
+  COMMENT
+  IMAGE
+}
+
+enum ReportStatus {
+  PENDING
+  REVIEWED
+  ACTIONED
+  DISMISSED
+}
+
+enum ImageSource {
+  COMMUNITY
+  CURATED
+  AI_GENERATED
+}
+
+enum ImageCategory {
+  ANIMALS
+  SPORTS
+  NATURE
+  MEME
+  RANDOM
+}
+
+enum LeaderboardScope {
+  GLOBAL
+  FRIENDS
+  WEEKLY
+  MONTHLY
+  ALL_TIME
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+// CORE: USERS & AUTH
+// ─────────────────────────────────────────────────────────────────────────
+
+model User {
+  id              String   @id @default(cuid())
+  email           String   @unique
+  username        String   @unique
+  passwordHash    String?
+  googleId        String?  @unique
+  avatarUrl       String?
+  bio             String?  @db.VarChar(280)
+
+  xp              Int      @default(0)
+  level           Int      @default(1)
+  coins           Int      @default(100)
+  streak          Int      @default(0)
+  lastActiveAt    DateTime @default(now())
+  lastLoginBonusAt DateTime?
+
+  totalChallenges Int      @default(0)
+  totalWins       Int      @default(0)
+  winRate         Float    @default(0)
+
+  isAdmin         Boolean  @default(false)
+  isBanned        Boolean  @default(false)
+
+  resetToken       String?
+  resetTokenExpiry DateTime?
+
+  // Opaque refresh token rotation support (bcrypt hash of the currently valid
+  // refresh token JWT; cleared on logout). Added to the original contract
+  // schema because the API contract requires revocable refresh tokens and
+  // `/api/auth/logout`. See backend/README.md "Auth design" section.
+  refreshTokenHash String?
+
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  captions            Caption[]
+  votes               Vote[]
+  comments            Comment[]
+  likes               Like[]
+  images              Image[]
+  achievements        UserAchievement[]
+  notifications       Notification[]        @relation("NotificationRecipient")
+  actorNotifications  Notification[]        @relation("NotificationActor")
+  sentFriendRequests  Friend[]              @relation("FriendRequester")
+  receivedFriendReqs  Friend[]              @relation("FriendAddressee")
+  followedBy          Follow[]              @relation("Following")
+  following           Follow[]              @relation("Followers")
+  ownedRooms          Room[]                @relation("RoomHost")
+  roomMemberships     RoomMember[]
+  leaderboardEntries  LeaderboardEntry[]
+  reportsFiled        Report[]              @relation("ReportReporter")
+  activities          Activity[]
+
+  @@index([xp])
+  @@index([username])
+}
+
+model Follow {
+  id          String   @id @default(cuid())
+  followerId  String
+  followingId String
+  createdAt   DateTime @default(now())
+
+  follower  User @relation("Followers", fields: [followerId], references: [id], onDelete: Cascade)
+  following User @relation("Following", fields: [followingId], references: [id], onDelete: Cascade)
+
+  @@unique([followerId, followingId])
+}
+
+model Friend {
+  id           String       @id @default(cuid())
+  requesterId  String
+  addresseeId  String
+  status       FriendStatus @default(PENDING)
+  createdAt    DateTime     @default(now())
+  respondedAt  DateTime?
+
+  requester User @relation("FriendRequester", fields: [requesterId], references: [id], onDelete: Cascade)
+  addressee User @relation("FriendAddressee", fields: [addresseeId], references: [id], onDelete: Cascade)
+
+  @@unique([requesterId, addresseeId])
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+// CHALLENGES & IMAGES
+// ─────────────────────────────────────────────────────────────────────────
+
+model Challenge {
+  id          String        @id @default(cuid())
+  type        ChallengeType
+  title       String
+  description String
+  isDaily     Boolean       @default(false)
+  isActive    Boolean       @default(true)
+  xpReward    Int           @default(50)
+  coinReward  Int           @default(10)
+  createdAt   DateTime      @default(now())
+
+  captions Caption[]
+  rooms    Room[]
+
+  @@index([type])
+  @@index([isDaily])
+}
+
+model Image {
+  id         String        @id @default(cuid())
+  url        String
+  source     ImageSource   @default(CURATED)
+  category   ImageCategory @default(RANDOM)
+  uploadedBy String?
+  isApproved Boolean       @default(true)
+  usageCount Int           @default(0)
+  createdAt  DateTime      @default(now())
+
+  uploader User?     @relation(fields: [uploadedBy], references: [id], onDelete: SetNull)
+  captions Caption[]
+  rooms    Room[]
+
+  @@index([category])
+  @@index([source])
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+// ROOMS (FRIEND CHALLENGES) & GAMEPLAY
+// ─────────────────────────────────────────────────────────────────────────
+
+model Room {
+  id          String         @id @default(cuid())
+  code        String         @unique
+  hostId      String
+  challengeId String?
+  imageId     String?
+  visibility  RoomVisibility @default(PRIVATE)
+  capacity    RoomCapacity   @default(FOUR)
+  status      RoomStatus     @default(LOBBY)
+  roundTimeSec Int           @default(30)
+  currentRound Int           @default(1)
+  totalRounds  Int           @default(3)
+  createdAt   DateTime       @default(now())
+  startedAt   DateTime?
+  finishedAt  DateTime?
+
+  host      User        @relation("RoomHost", fields: [hostId], references: [id], onDelete: Cascade)
+  challenge Challenge?  @relation(fields: [challengeId], references: [id], onDelete: SetNull)
+  image     Image?      @relation(fields: [imageId], references: [id], onDelete: SetNull)
+  members   RoomMember[]
+  captions  Caption[]
+
+  @@index([code])
+  @@index([status])
+}
+
+model RoomMember {
+  id       String   @id @default(cuid())
+  roomId   String
+  userId   String
+  isReady  Boolean  @default(false)
+  score    Int      @default(0)
+  joinedAt DateTime @default(now())
+
+  room Room @relation(fields: [roomId], references: [id], onDelete: Cascade)
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([roomId, userId])
+}
+
+model Caption {
+  id          String   @id @default(cuid())
+  text        String   @db.VarChar(500)
+  authorId    String
+  imageId     String?
+  challengeId String?
+  roomId      String?
+  round       Int      @default(1)
+  isDaily     Boolean  @default(false)
+  voteCount   Int      @default(0)
+  likeCount   Int      @default(0)
+  isWinner    Boolean  @default(false)
+  createdAt   DateTime @default(now())
+
+  author    User       @relation(fields: [authorId], references: [id], onDelete: Cascade)
+  image     Image?     @relation(fields: [imageId], references: [id], onDelete: SetNull)
+  challenge Challenge? @relation(fields: [challengeId], references: [id], onDelete: SetNull)
+  room      Room?      @relation(fields: [roomId], references: [id], onDelete: Cascade)
+  votes     Vote[]
+  comments  Comment[]
+  likes     Like[]
+
+  @@index([roomId])
+  @@index([imageId])
+  @@index([isDaily])
+}
+
+model Vote {
+  id        String   @id @default(cuid())
+  captionId String
+  voterId   String
+  createdAt DateTime @default(now())
+
+  caption Caption @relation(fields: [captionId], references: [id], onDelete: Cascade)
+  voter   User    @relation(fields: [voterId], references: [id], onDelete: Cascade)
+
+  @@unique([captionId, voterId])
+}
+
+model Comment {
+  id        String   @id @default(cuid())
+  text      String   @db.VarChar(300)
+  authorId  String
+  captionId String
+  createdAt DateTime @default(now())
+
+  author  User    @relation(fields: [authorId], references: [id], onDelete: Cascade)
+  caption Caption @relation(fields: [captionId], references: [id], onDelete: Cascade)
+
+  @@index([captionId])
+}
+
+model Like {
+  id        String   @id @default(cuid())
+  userId    String
+  captionId String
+  createdAt DateTime @default(now())
+
+  user    User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  caption Caption @relation(fields: [captionId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, captionId])
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+// ACHIEVEMENTS, LEADERBOARD, NOTIFICATIONS, REPORTS, ACTIVITY
+// ─────────────────────────────────────────────────────────────────────────
+
+model Achievement {
+  id          String   @id @default(cuid())
+  key         String   @unique
+  name        String
+  description String
+  icon        String
+  xpReward    Int      @default(0)
+  criteria    Json
+
+  users UserAchievement[]
+}
+
+model UserAchievement {
+  id            String   @id @default(cuid())
+  userId        String
+  achievementId String
+  unlockedAt    DateTime @default(now())
+
+  user        User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  achievement Achievement @relation(fields: [achievementId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, achievementId])
+}
+
+model LeaderboardEntry {
+  id      String           @id @default(cuid())
+  userId  String
+  scope   LeaderboardScope
+  period  String
+  xp      Int              @default(0)
+  wins    Int              @default(0)
+  rank    Int?
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, scope, period])
+  @@index([scope, period, xp])
+}
+
+model Notification {
+  id        String            @id @default(cuid())
+  recipientId String
+  actorId   String?
+  type      NotificationType
+  message   String
+  metadata  Json?
+  isRead    Boolean           @default(false)
+  createdAt DateTime          @default(now())
+
+  recipient User  @relation("NotificationRecipient", fields: [recipientId], references: [id], onDelete: Cascade)
+  actor     User? @relation("NotificationActor", fields: [actorId], references: [id], onDelete: SetNull)
+
+  @@index([recipientId, isRead])
+}
+
+model Report {
+  id         String           @id @default(cuid())
+  reporterId String
+  targetType ReportTargetType
+  targetId   String
+  reason     String
+  status     ReportStatus     @default(PENDING)
+  createdAt  DateTime         @default(now())
+  resolvedAt DateTime?
+
+  reporter User @relation("ReportReporter", fields: [reporterId], references: [id], onDelete: Cascade)
+
+  @@index([status])
+}
+
+model Activity {
+  id        String   @id @default(cuid())
+  userId    String
+  type      String
+  metadata  Json?
+  createdAt DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, createdAt])
+}

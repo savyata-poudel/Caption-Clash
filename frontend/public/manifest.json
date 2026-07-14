@@ -1,0 +1,16 @@
+{
+  "name": "Spin & Snap",
+  "short_name": "Spin & Snap",
+  "description": "Spin a wheel, get a challenge, caption a photo, vote, and climb the leaderboard.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0B1020",
+  "theme_color": "#7C3AED",
+  "icons": [
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    }
+  ]
+}
